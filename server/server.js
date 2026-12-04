@@ -3,6 +3,7 @@ import RateLimit from "express-rate-limit";
 import {fileURLToPath} from "url";
 import path, {dirname} from "path";
 import http from "http";
+import createInbox from "./inbox.js";
 
 export default class PairDropServer {
 
@@ -33,6 +34,10 @@ export default class PairDropServer {
         const __dirname = dirname(__filename);
 
         const publicPathAbs = path.join(__dirname, '../public');
+        app.use((req, res, next) => {
+            if (req.query.mode === 'drop') res.set({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'});
+            next();
+        });
         app.use(express.static(publicPathAbs));
 
         if (conf.debugMode && conf.rateLimit) {
@@ -50,9 +55,27 @@ export default class PairDropServer {
         app.get('/config', (req, res) => {
             res.send({
                 signalingServer: conf.signalingServer,
-                buttons: conf.buttons
+                buttons: conf.buttons,
+                inboxEnabled: conf.inbox.enabled,
+                dropTargetName: conf.dropTargetName
             });
         });
+
+        app.get('/drop', (req, res) => {
+            const params = new URLSearchParams({
+                room_id: conf.dropRoomId, mode: 'drop', target: conf.dropTargetName
+            });
+            if (conf.inbox.enabled && conf.inbox.uploadToken) params.set('token', conf.inbox.uploadToken);
+            res.set({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'});
+            res.redirect(302, `/?${params}`);
+        });
+
+        app.get('/inbox', (req, res) => {
+            if (!conf.inbox.enabled) return res.sendStatus(404);
+            res.sendFile(path.join(publicPathAbs, 'index.html'));
+        });
+
+        app.use('/api/inbox', conf.inbox.enabled ? createInbox(conf.inbox) : (req, res) => res.sendStatus(404));
 
         app.use((req, res) => {
             res.redirect(301, '/');

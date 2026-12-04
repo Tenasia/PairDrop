@@ -1115,3 +1115,14 @@ See note here: https://developer.mozilla.org/en-US/docs/Web/CSS/user-select */
     user-select: text;
 }
 
+
+body.drop-mode > header,
+body.drop-mode > footer,
+body.drop-mode > #center,
+body.drop-mode canvas.circles,
+body.inbox-mode > header,
+body.inbox-mode > footer,
+body.inbox-mode > #center,
+body.inbox-mode canvas.circles {
+    display: none;
+}

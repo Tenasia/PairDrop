@@ -1,0 +1,24 @@
+services:
+  pairdrop:
+    build: .
+    container_name: pairdrop
+    restart: unless-stopped
+    env_file: [.env]
+    volumes:
+      - /mnt/media/pairdrop-inbox:/data/inbox
+    environment:
+      - WS_FALLBACK=true
+      - IPV6_LOCALIZE=4
+      - RATE_LIMIT=false
+      - DEBUG_MODE=false
+      - DONATION_BUTTON_ACTIVE=false
+      - TWITTER_BUTTON_ACTIVE=false
+      - MASTODON_BUTTON_ACTIVE=false
+      - BLUESKY_BUTTON_ACTIVE=false
+      - TZ=Etc/UTC
+    networks:
+      - coolify
+
+networks:
+  coolify:
+    external: true

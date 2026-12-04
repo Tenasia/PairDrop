@@ -117,7 +117,7 @@ class ServerConnection {
 
     _onJoinPublicRoom(roomId, createIfInvalid) {
         if (!this._isConnected()) {
-            setTimeout(() => this._onJoinPublicRoom(roomId), 1000);
+            setTimeout(() => this._onJoinPublicRoom(roomId, createIfInvalid), 1000);
             return;
         }
         this.send({ type: 'join-public-room', publicRoomId: roomId, createIfInvalid: createIfInvalid });
@@ -146,6 +146,9 @@ class ServerConnection {
                 break;
             case 'peer-left':
                 Events.fire('peer-left', msg);
+                break;
+            case 'ws-fallback-upgrade':
+                if (this._wsConfig.wsFallback) Events.fire('ws-fallback-upgrade', msg);
                 break;
             case 'signal':
                 Events.fire('signal', msg);
@@ -225,6 +228,9 @@ class ServerConnection {
         sessionStorage.setItem('peer_id', msg.peerId);
         sessionStorage.setItem('peer_id_hash', msg.peerIdHash);
 
+        Events.fire('display-name', msg);
+        if (document.body.classList.contains('drop-mode')) return;
+
         // Add peerId to localStorage to mark it for other PairDrop tabs on the same browser
         BrowserTabsConnector
             .addPeerIdToLocalStorage()
@@ -240,7 +246,6 @@ class ServerConnection {
                     });
             });
 
-        Events.fire('display-name', msg);
     }
 
     _endpoint() {
@@ -434,6 +439,7 @@ class Peer {
     }
 
     async requestFileTransfer(files) {
+        this._preparingFiles = files;
         let header = [];
         let totalSize = 0;
         let imagesOnly = true
@@ -459,6 +465,8 @@ class Peer {
             }
         }
 
+        if (this._disposed) return;
+        this._preparingFiles = null;
         Events.fire('set-progress', {peerId: this._peerId, progress: 1, status: 'prepare'})
 
         this._filesRequested = files;
@@ -592,6 +600,7 @@ class Peer {
             this._totalBytesReceived = 0;
             this._busy = true;
             this._filesReceived = [];
+            Events.fire('file-transfer-accepted', {peerId: this._peerId, direction: 'incoming'});
         }
         this._requestPending = null;
     }
@@ -608,6 +617,7 @@ class Peer {
     }
 
     _abortTransfer() {
+        Events.fire('file-transfer-canceled', {peerId: this._peerId, direction: 'incoming'});
         Events.fire('set-progress', {peerId: this._peerId, progress: 1, status: 'wait'});
         Events.fire('notify-user', Localization.getTranslation("notifications.files-incorrect"));
         this._filesReceived = [];
@@ -668,6 +678,7 @@ class Peer {
         if (!this._filesQueue.length) {
             this._busy = false;
             Events.fire('notify-user', Localization.getTranslation("notifications.file-transfer-completed"));
+            Events.fire('file-transfer-complete', {peerId: this._peerId});
             Events.fire('files-sent'); // used by 'Snapdrop & PairDrop for Android' app
         }
         else {
@@ -676,7 +687,9 @@ class Peer {
     }
 
     _onFileTransferRequestResponded(message) {
+        if (!this._filesRequested) return;
         if (!message.accepted) {
+            Events.fire('file-transfer-canceled', {peerId: this._peerId, direction: 'outgoing'});
             Events.fire('set-progress', {peerId: this._peerId, progress: 1, status: 'wait'});
             this._filesRequested = null;
             if (message.reason === 'ios-memory-limit') {
@@ -684,7 +697,7 @@ class Peer {
             }
             return;
         }
-        Events.fire('file-transfer-accepted');
+        Events.fire('file-transfer-accepted', {peerId: this._peerId, direction: 'outgoing'});
         Events.fire('set-progress', {peerId: this._peerId, progress: 0, status: 'transfer'});
         this.sendFiles();
     }
@@ -721,24 +734,30 @@ class Peer {
 
 class RTCPeer extends Peer {
 
-    constructor(serverConnection, isCaller, peerId, roomType, roomId, rtcConfig) {
+    constructor(serverConnection, isCaller, peerId, roomType, roomId, rtcConfig, wsFallback) {
         super(serverConnection, isCaller, peerId, roomType, roomId);
 
         this.rtcSupported = true;
-        this.rtcConfig = rtcConfig
+        this.rtcConfig = rtcConfig;
+        this._wsFallback = wsFallback;
+        this._lifecycle = new AbortController();
 
         if (!this._isCaller) return; // we will listen for a caller
         this._connect();
     }
 
     _connect() {
+        if (this._disposed) return;
+        if (this._wsFallback && !this._fallbackTimer) {
+            this._fallbackTimer = setTimeout(() => this._fallbackToWs(), 5000);
+        }
         if (!this._conn || this._conn.signalingState === "closed") this._openConnection();
 
         if (this._isCaller) {
             this._openChannel();
         }
         else {
-            this._conn.ondatachannel = e => this._onChannelOpened(e);
+            this._conn.ondatachannel = e => this._trackChannel(e.channel);
         }
     }
 
@@ -757,8 +776,7 @@ class RTCPeer extends Peer {
             ordered: true,
             reliable: true // Obsolete. See https://developer.mozilla.org/en-US/docs/Web/API/RTCDataChannel/reliable
         });
-        channel.onopen = e => this._onChannelOpened(e);
-        channel.onerror = e => this._onError(e);
+        this._trackChannel(channel);
 
         this._conn
             .createOffer()
@@ -801,16 +819,56 @@ class RTCPeer extends Peer {
         }
     }
 
-    _onChannelOpened(event) {
+    _trackChannel(channel) {
+        this._channel = channel;
+        channel.onerror = error => this._onError(error);
+        if (channel.readyState === 'open') this._onChannelOpened(channel);
+        else channel.onopen = () => this._onChannelOpened(channel);
+    }
+
+    _onChannelOpened(channel) {
+        if (this._disposed) return;
+        clearTimeout(this._fallbackTimer);
+        this._fallbackTimer = null;
         console.log('RTC: channel opened with', this._peerId);
-        const channel = event.channel || event.target;
         channel.binaryType = 'arraybuffer';
         channel.onmessage = e => this._onMessage(e.data);
         channel.onclose = _ => this._onChannelClosed();
-        this._channel = channel;
-        Events.on('beforeunload', e => this._onBeforeUnload(e));
-        Events.on('pagehide', _ => this._onPageHide());
+        const options = {signal: this._lifecycle.signal};
+        Events.on('beforeunload', e => this._onBeforeUnload(e), options);
+        Events.on('pagehide', _ => this._onPageHide(), options);
         Events.fire('peer-connected', {peerId: this._peerId, connectionHash: this.getConnectionHash()});
+        if (this._queuedFiles) {
+            const files = this._queuedFiles;
+            this._queuedFiles = null;
+            this.requestFileTransfer(files);
+        }
+    }
+
+    requestFileTransfer(files) {
+        if (this._isConnected()) return super.requestFileTransfer(files);
+        this._queuedFiles = files;
+        Events.fire('set-progress', {peerId: this._peerId, progress: 0, status: 'wait'});
+        this.refresh();
+    }
+
+    _fallbackToWs() {
+        if (!this._wsFallback || this._disposed || this._isConnected()) return false;
+        const roomType = this._getRoomTypes()[0];
+        Events.fire('rtc-fallback-to-ws', {peerId: this._peerId, roomType, roomId: this._roomIds[roomType]});
+        return this._disposed;
+    }
+
+    close() {
+        this._disposed = true;
+        this._lifecycle.abort();
+        clearTimeout(this._fallbackTimer);
+        if (this._channel) {
+            this._channel.onclose = null;
+            this._channel.onopen = null;
+            this._channel.close();
+        }
+        if (this._conn) this._conn.close();
     }
 
     _onMessage(message) {
@@ -858,28 +916,26 @@ class RTCPeer extends Peer {
     }
 
     _disconnect() {
-        if (this._conn && this._channel) {
-            this._channel.onclose = null;
-            this._channel.close();
-        }
+        this.close();
         Events.fire('peer-disconnected', this._peerId);
     }
 
     _onChannelClosed() {
         console.log('RTC: channel closed', this._peerId);
         Events.fire('peer-disconnected', this._peerId);
-        if (!this._isCaller) return;
-        this._connect(); // reopen the channel
     }
 
     _onConnectionStateChange() {
+        if (this._disposed) return;
         console.log('RTC: state changed:', this._conn.connectionState);
         switch (this._conn.connectionState) {
             case 'disconnected':
+                if (this._fallbackTimer) return;
                 Events.fire('peer-disconnected', this._peerId);
                 this._onError('rtc connection disconnected');
                 break;
             case 'failed':
+                if (this._fallbackToWs()) return;
                 Events.fire('peer-disconnected', this._peerId);
                 this._onError('rtc connection failed');
                 break;
@@ -889,7 +945,7 @@ class RTCPeer extends Peer {
     _onIceConnectionStateChange() {
         switch (this._conn.iceConnectionState) {
             case 'failed':
-                this._onError('ICE Gathering failed');
+                if (!this._fallbackToWs()) this._onError('ICE Gathering failed');
                 break;
             default:
                 console.log('ICE Gathering', this._conn.iceConnectionState);
@@ -901,11 +957,11 @@ class RTCPeer extends Peer {
     }
 
     _send(message) {
-        if (!this._channel) this.refresh();
-        this._channel.send(message);
+        if (this._isConnected()) this._channel.send(message);
     }
 
     _sendSignal(signal) {
+        if (this._disposed) return;
         signal.type = 'signal';
         signal.to = this._peerId;
         signal.roomType = this._getRoomTypes()[0];
@@ -939,16 +995,16 @@ class RTCPeer extends Peer {
 
 class WSPeer extends Peer {
 
-    constructor(serverConnection, isCaller, peerId, roomType, roomId) {
+    constructor(serverConnection, isCaller, peerId, roomType, roomId, announce = true) {
         super(serverConnection, isCaller, peerId, roomType, roomId);
 
         this.rtcSupported = false;
 
-        if (!this._isCaller) return; // we will listen for a caller
-        this._sendSignal();
+        if (this._isCaller && announce) this._sendSignal();
     }
 
     _send(chunk) {
+        if (this._disposed) return;
         this.sendJSON({
             type: 'ws-chunk',
             chunk: arrayBufferToBase64(chunk)
@@ -956,6 +1012,7 @@ class WSPeer extends Peer {
     }
 
     sendJSON(message) {
+        if (this._disposed) return;
         message.to = this._peerId;
         message.roomType = this._getRoomTypes()[0];
         message.roomId = this._roomIds[this._getRoomTypes()[0]];
@@ -1008,6 +1065,8 @@ class PeersManager {
         Events.on('auto-accept-updated', e => this._onAutoAcceptUpdated(e.detail.roomSecret, e.detail.autoAccept));
         Events.on('ws-disconnected', _ => this._onWsDisconnected());
         Events.on('ws-relay', e => this._onWsRelay(e.detail));
+        Events.on('rtc-fallback-to-ws', e => this._upgradeToWs(e.detail, true));
+        Events.on('ws-fallback-upgrade', e => this._upgradeToWs({...e.detail, peerId: e.detail.sender.id}, false));
         Events.on('ws-config', e => this._onWsConfig(e.detail));
     }
 
@@ -1017,7 +1076,31 @@ class PeersManager {
 
     _onMessage(message) {
         const peerId = message.sender.id;
-        this.peers[peerId].onServerMessage(message);
+        const peer = this.peers[peerId];
+        if (!peer || (peer instanceof WSPeer && typeof message.connected !== 'boolean')) return;
+        peer.onServerMessage(message);
+    }
+
+    _upgradeToWs({peerId, roomType, roomId}, notifyRemote) {
+        const rtc = this.peers[peerId];
+        if (!this._wsConfig?.wsFallback || !(rtc instanceof RTCPeer) || !Object.hasOwn(rtc._roomIds, roomType)) return;
+        const pendingFiles = rtc._queuedFiles || rtc._preparingFiles || rtc._filesRequested;
+        rtc.close();
+
+        const ws = new WSPeer(this._server, rtc._isCaller, peerId, roomType, rtc._roomIds[roomType], false);
+        ws._roomIds = {...rtc._roomIds};
+        ws._autoAccept = rtc._autoAccept;
+        ws._filesQueue = rtc._filesQueue;
+        ws._requestPending = rtc._requestPending;
+        if (rtc._busy) {
+            ws._filesQueue = [];
+            const direction = rtc._requestAccepted ? 'incoming' : 'outgoing';
+            Events.fire('file-transfer-canceled', {peerId, direction});
+        }
+        this.peers[peerId] = ws;
+        if (notifyRemote) this._server.send({type: 'ws-fallback-upgrade', to: peerId, roomType, roomId});
+        Events.fire('peer-connected', {peerId, connectionHash: ws.getConnectionHash(), wsRelay: true});
+        if (pendingFiles) ws.requestFileTransfer(pendingFiles);
     }
 
     _refreshPeer(peerId, roomType, roomId) {
@@ -1036,7 +1119,7 @@ class PeersManager {
             return true;
         }
 
-        peer.refresh();
+        if (peer instanceof RTCPeer) peer.refresh();
 
         return true;
     }
@@ -1048,7 +1131,7 @@ class PeersManager {
         }
 
         if (window.isRtcSupported && rtcSupported) {
-            this.peers[peerId] = new RTCPeer(this._server, isCaller, peerId, roomType, roomId, this._wsConfig.rtcConfig);
+            this.peers[peerId] = new RTCPeer(this._server, isCaller, peerId, roomType, roomId, this._wsConfig.rtcConfig, this._wsConfig.wsFallback);
         }
         else if (this._wsConfig.wsFallback) {
             this.peers[peerId] = new WSPeer(this._server, isCaller, peerId, roomType, roomId);
@@ -1073,17 +1156,24 @@ class PeersManager {
         if (!this._wsConfig.wsFallback) return;
 
         const messageJSON = JSON.parse(message);
+        const peer = this.peers[messageJSON.sender.id];
+        if (!(peer instanceof WSPeer)) return;
         if (messageJSON.type === 'ws-chunk') message = base64ToArrayBuffer(messageJSON.chunk);
-        this.peers[messageJSON.sender.id]._onMessage(message);
+        peer._onMessage(message);
     }
 
     _onRespondToFileTransferRequest(detail) {
-        this.peers[detail.to]._respondToFileTransferRequest(detail.accepted);
+        this.peers[detail.to]?._respondToFileTransferRequest(detail.accepted);
     }
 
     async _onFilesSelected(message) {
-        let files = mime.addMissingMimeTypesToFiles([...message.files]);
-        await this.peers[message.to].requestFileTransfer(files);
+        const peer = this.peers[message.to];
+        if (!peer || !message.files.length) {
+            Events.fire('file-transfer-canceled', {peerId: message.to, direction: 'outgoing'});
+            return;
+        }
+        const files = mime.addMissingMimeTypesToFiles([...message.files]);
+        await peer.requestFileTransfer(files);
     }
 
     _onSendText(message) {
@@ -1124,10 +1214,9 @@ class PeersManager {
     }
 
     _onWsDisconnected() {
-        if (!this._wsConfig || !this._wsConfig.wsFallback) return;
-
         for (const peerId in this.peers) {
-            if (!this._webRtcSupported(peerId)) {
+            const peer = this.peers[peerId];
+            if (peer instanceof WSPeer || !peer._isConnected()) {
                 Events.fire('peer-disconnected', peerId);
             }
         }
@@ -1136,9 +1225,9 @@ class PeersManager {
     _onPeerDisconnected(peerId) {
         const peer = this.peers[peerId];
         delete this.peers[peerId];
-        if (!peer || !peer._conn) return;
-        if (peer._channel) peer._channel.onclose = null;
-        peer._conn.close();
+        if (!peer) return;
+        if (peer instanceof RTCPeer) peer.close();
+        peer._disposed = true;
         peer._busy = false;
         peer._roomIds = {};
     }

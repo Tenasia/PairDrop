@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import {isIP} from "node:net";
 import parser from "ua-parser-js";
 import {animals, colors, uniqueNamesGenerator} from "unique-names-generator";
 import {cyrb53, hasher} from "./helper.js";
@@ -42,19 +43,18 @@ export default class Peer {
     }
 
     _setIP(request) {
-        if (request.headers['cf-connecting-ip']) {
-            this.ip = request.headers['cf-connecting-ip'].split(/\s*,\s*/)[0];
-        }
-        else if (request.headers['x-forwarded-for']) {
-            this.ip = request.headers['x-forwarded-for'].split(/\s*,\s*/)[0];
-        }
-        else {
-            this.ip = request.socket.remoteAddress ?? '';
-        }
+        const normalize = ip => ip.trim().toLowerCase().replace(/^::ffff:/, '');
+        const remoteIp = normalize(request.socket.remoteAddress ?? '');
+        this.ip = remoteIp;
 
-        // remove the prefix used for IPv4-translated addresses
-        if (this.ip.substring(0,7) === "::ffff:") {
-            this.ip = this.ip.substring(7);
+        if (remoteIp === '127.0.0.1' || remoteIp === '::1' || this.ipIsPrivate(remoteIp)) {
+            for (const header of ['cf-connecting-ip', 'x-forwarded-for']) {
+                const forwardedIp = normalize(request.headers[header]?.split(',')[0] ?? '');
+                if (isIP(forwardedIp)) {
+                    this.ip = forwardedIp;
+                    break;
+                }
+            }
         }
 
         let ipv6_was_localized = false;

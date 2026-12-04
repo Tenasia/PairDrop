@@ -43,6 +43,9 @@
 
 <body translate="no">
     <header class="row-reverse wrap opacity-0">
+        <a id="inbox-link" class="icon-button" href="/inbox" title="Inbox" aria-label="Inbox" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm0 2v9h4l1.5 2h3l1.5-2h4V5z"/></svg>
+        </a>
         <a href="#about" class="icon-button" data-i18n-key="header.about" data-i18n-attrs="title aria-label">
             <svg class="icon">
                 <use xlink:href="#info-outline"></use>
@@ -146,6 +149,31 @@
             <span data-i18n-key="footer.webrtc" data-i18n-attrs="text"></span>
         </div>
     </div>
+    <main id="drop-mode-panel" class="panel column" hidden>
+        <h1>Send photos and videos</h1>
+        <p id="drop-status" role="status"></p>
+        <progress id="drop-progress" max="1" aria-label="Transfer progress" hidden></progress>
+        <input id="drop-files" type="file" multiple hidden>
+        <button id="drop-send" type="button" class="btn btn-primary btn-rounded" hidden></button>
+        <button id="drop-inbox" type="button" class="btn btn-grey btn-rounded" hidden>Target offline? Upload to Inbox instead</button>
+        <button id="drop-cancel" type="button" class="btn btn-grey btn-rounded" hidden>Cancel upload</button>
+    </main>
+    <main id="inbox-panel" class="panel column" hidden>
+        <a href="/">Back to PairDrop</a>
+        <h1>Inbox</h1>
+        <form id="inbox-login" class="column">
+            <label for="inbox-token">Admin token</label>
+            <input id="inbox-token" type="password" required autocomplete="current-password">
+            <button type="submit" class="btn btn-primary btn-rounded">Open Inbox</button>
+        </form>
+        <div id="inbox-controls" class="row wrap" hidden>
+            <button id="inbox-refresh" type="button" class="btn btn-grey btn-rounded">Refresh</button>
+            <button id="inbox-lock" type="button" class="btn btn-grey btn-rounded">Lock Inbox</button>
+        </div>
+        <p id="inbox-status" role="status"></p>
+        <ul id="inbox-files"></ul>
+    </main>
+    <p id="wake-lock-status" role="status" hidden>Keep screen awake until transfer finishes</p>
     <!-- Footer -->
     <footer class="column opacity-0">
         <svg class="icon logo">

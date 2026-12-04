@@ -598,3 +598,18 @@ function isUrlValid(url) {
         return false;
     }
 }
+function formatFileSize(bytes) {
+    // 1 GB = 1024 MB = 1024^2 KB = 1024^3 B
+    if (bytes >= 1073741824) {
+        return Math.round(10 * bytes / 1073741824) / 10 + ' GB';
+    }
+    else if (bytes >= 1048576) {
+        return Math.round(bytes / 1048576) + ' MB';
+    }
+    else if (bytes > 1024) {
+        return Math.round(bytes / 1024) + ' KB';
+    }
+    else {
+        return bytes + ' Bytes';
+    }
+}

@@ -1,4 +1,4 @@
-const cacheVersion = 'v1.11.3';
+const cacheVersion = 'v1.11.3-seamless-drop-1';
 const cacheTitle = `pairdrop-cache-${cacheVersion}`;
 const relativePathsToCache = [
     './',
@@ -9,6 +9,7 @@ const relativePathsToCache = [
     'scripts/browser-tabs-connector.js',
     'scripts/localization.js',
     'scripts/main.js',
+    'scripts/inbox.js',
     'scripts/network.js',
     'scripts/persistent-storage.js',
     'scripts/ui.js',
@@ -169,6 +170,14 @@ const updateCache = request => new Promise((resolve, reject) => {
 self.addEventListener('fetch', function(event) {
     const swOrigin = new URL(self.location.href).origin;
     const requestOrigin = new URL(event.request.url).origin;
+
+    const requestUrl = new URL(event.request.url);
+    const root = new URL(rootUrl);
+    const requestPath = requestUrl.pathname.slice(root.pathname.length);
+    if (requestOrigin === swOrigin && (
+        ['drop', 'inbox'].includes(requestPath) || requestPath.startsWith('api/inbox') ||
+        requestUrl.searchParams.get('mode') === 'drop'
+    )) return;
 
     if (swOrigin !== requestOrigin) {
         // Do not handle requests from other origin

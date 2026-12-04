@@ -39,7 +39,27 @@ conf.port = process.env.PORT || 3000;
 
 conf.wsFallback = process.argv.includes('--include-ws-fallback') || process.env.WS_FALLBACK === "true";
 
-conf.rtcConfig = process.env.RTC_CONFIG && process.env.RTC_CONFIG !== "false"
+conf.dropRoomId = (process.env.DROP_ROOM_ID || 'pdrop').toLowerCase();
+conf.dropTargetName = process.env.DROP_TARGET_NAME || 'tenasia';
+conf.inbox = {
+    enabled: process.env.INBOX_ENABLED === 'true',
+    dir: process.env.INBOX_DIR || '/data/inbox',
+    ttlHours: Number(process.env.INBOX_TTL_HOURS || 24),
+    maxBytes: Number(process.env.INBOX_MAX_MB || 5120) * 1024 * 1024,
+    uploadToken: process.env.INBOX_UPLOAD_TOKEN,
+    adminToken: process.env.INBOX_ADMIN_TOKEN
+};
+
+if (!/^[a-z]{4,32}$/.test(conf.dropRoomId) || (conf.inbox.enabled &&
+    (!conf.inbox.adminToken || !Number.isFinite(conf.inbox.ttlHours) || conf.inbox.ttlHours <= 0 ||
+        !Number.isSafeInteger(conf.inbox.maxBytes) || conf.inbox.maxBytes <= 0))) {
+    console.error("Invalid drop room or inbox configuration. An enabled inbox requires an admin token and positive limits.");
+    process.exit(1);
+}
+
+conf.rtcConfig = process.env.RTC_CONFIG_JSON
+    ? JSON.parse(process.env.RTC_CONFIG_JSON)
+    : process.env.RTC_CONFIG && process.env.RTC_CONFIG !== "false"
     ? JSON.parse(fs.readFileSync(process.env.RTC_CONFIG, 'utf8'))
     : {
         "sdpSemantics": "unified-plan",
@@ -134,7 +154,7 @@ if (conf.signalingServer) {
         conf.signalingServer += "/";
     }
 
-    if (process.env.RTC_CONFIG || conf.wsFallback || conf.ipv6Localize) {
+    if (process.env.RTC_CONFIG_JSON || process.env.RTC_CONFIG || conf.wsFallback || conf.ipv6Localize) {
         console.error("SIGNALING_SERVER cannot be used alongside WS_FALLBACK, RTC_CONFIG or IPV6_LOCALIZE as these " +
             "configurations are specified by the signaling server.\n" +
             "To use this instance as the signaling server do not set SIGNALING_SERVER");
@@ -147,7 +167,8 @@ if (conf.debugMode) {
     console.log("DEBUG_MODE is active. To protect privacy, do not use in production.");
     console.debug("\n");
     console.debug("----DEBUG ENVIRONMENT VARIABLES----")
-    console.debug(JSON.stringify(conf, null, 4));
+    const {inbox, rtcConfig, ...publicDebugConfig} = conf;
+    console.debug(JSON.stringify(publicDebugConfig, null, 4));
     console.debug("\n");
 }
 

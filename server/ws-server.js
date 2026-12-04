@@ -91,6 +91,7 @@ export default class PairDropWsServer {
             case 'signal':
                 this._signalAndRelay(sender, message);
                 break;
+            case 'ws-fallback-upgrade':
             case 'request':
             case 'header':
             case 'partition':
@@ -118,7 +119,7 @@ export default class PairDropWsServer {
             : message.roomId;
 
         // relay message to recipient
-        if (message.to && Peer.isValidUuid(message.to) && this._rooms[room]) {
+        if (message.to && Peer.isValidUuid(message.to) && this._rooms[room]?.[sender.id] === sender) {
             const recipient = this._rooms[room][message.to];
             delete message.to;
             // add sender
@@ -256,7 +257,8 @@ export default class PairDropWsServer {
             return;
         }
 
-        if (!this._rooms[message.publicRoomId] && !message.createIfInvalid) {
+        if (typeof message.publicRoomId !== 'string' || !/^[a-z]{4,32}$/.test(message.publicRoomId) ||
+            (!this._rooms[message.publicRoomId] && !message.createIfInvalid && message.publicRoomId !== this._conf.dropRoomId)) {
             this._send(sender, { type: 'public-room-id-invalid', publicRoomId: message.publicRoomId });
             return;
         }

@@ -27,7 +27,7 @@ class PeersUI {
 
         Events.on('peer-joined', e => this._onPeerJoined(e.detail));
         Events.on('peer-added', _ => this._evaluateOverflowingPeers());
-        Events.on('peer-connected', e => this._onPeerConnected(e.detail.peerId, e.detail.connectionHash));
+        Events.on('peer-connected', e => this._onPeerConnected(e.detail.peerId, e.detail.connectionHash, e.detail.wsRelay));
         Events.on('peer-disconnected', e => this._onPeerDisconnected(e.detail));
         Events.on('peers', e => this._onPeers(e.detail));
         Events.on('set-progress', e => this._onSetProgress(e.detail));
@@ -110,10 +110,14 @@ class PeersUI {
         this.peers[peer.id] = peer;
     }
 
-    _onPeerConnected(peerId, connectionHash) {
-        if (!this.peers[peerId] || $(peerId)) return;
-
+    _onPeerConnected(peerId, connectionHash, wsRelay) {
         const peer = this.peers[peerId];
+        if (!peer) return;
+        if (wsRelay) {
+            peer.rtcSupported = false;
+            $(peerId)?.classList.add('ws-peer');
+        }
+        if ($(peerId)) return;
 
         new PeerUI(peer, connectionHash, {
             active: this.shareMode.active,
@@ -516,8 +520,6 @@ class PeerUI {
 
     _createCallbacks() {
         this._callbackInput = e => this._onFilesSelected(e);
-        this._callbackClickSleep = _ => NoSleepUI.enable();
-        this._callbackTouchStartSleep = _ => NoSleepUI.enable();
         this._callbackDrop = e => this._onDrop(e);
         this._callbackDragEnd = e => this._onDragEnd(e);
         this._callbackDragLeave = e => this._onDragEnd(e);
@@ -535,8 +537,6 @@ class PeerUI {
 
             // Add Events Normal Mode
             this.$el.querySelector('input').addEventListener('change', this._callbackInput);
-            this.$el.addEventListener('click', this._callbackClickSleep);
-            this.$el.addEventListener('touchstart', this._callbackTouchStartSleep);
             this.$el.addEventListener('drop', this._callbackDrop);
             this.$el.addEventListener('dragend', this._callbackDragEnd);
             this.$el.addEventListener('dragleave', this._callbackDragLeave);
@@ -547,8 +547,6 @@ class PeerUI {
         }
         else {
             // Remove Events Normal Mode
-            this.$el.removeEventListener('click', this._callbackClickSleep);
-            this.$el.removeEventListener('touchstart', this._callbackTouchStartSleep);
             this.$el.removeEventListener('drop', this._callbackDrop);
             this.$el.removeEventListener('dragend', this._callbackDragEnd);
             this.$el.removeEventListener('dragleave', this._callbackDragLeave);
@@ -838,22 +836,6 @@ class ReceiveDialog extends Dialog {
         this.$receiveTitle = this.$el.querySelector('h2:first-of-type');
     }
 
-    _formatFileSize(bytes) {
-        // 1 GB = 1024 MB = 1024^2 KB = 1024^3 B
-        // 1024^2 = 104876; 1024^3 = 1073741824
-        if (bytes >= 1073741824) {
-            return Math.round(10 * bytes / 1073741824) / 10 + ' GB';
-        }
-        else if (bytes >= 1048576) {
-            return Math.round(bytes / 1048576) + ' MB';
-        }
-        else if (bytes > 1024) {
-            return Math.round(bytes / 1024) + ' KB';
-        }
-        else {
-            return bytes + ' Bytes';
-        }
-    }
 
     _parseFileData(displayName, connectionHash, files, imagesOnly, totalSize, badgeClassName) {
         let fileOther = "";
@@ -878,7 +860,7 @@ class ReceiveDialog extends Dialog {
             : '';
         this.$fileStem.innerText = fileName.substring(0, fileName.length - fileExtension.length);
         this.$fileExtension.innerText = fileExtension;
-        this.$fileSize.innerText = this._formatFileSize(totalSize);
+        this.$fileSize.innerText = formatFileSize(totalSize);
         this.$displayName.innerText = displayName;
         this.$displayName.title = connectionHash;
         this.$displayName.classList.remove("badge-room-ip", "badge-room-secret", "badge-room-public-id");
@@ -941,6 +923,7 @@ class ReceiveFileDialog extends ReceiveDialog {
                 else {
                     let element = document.createElement(previewElement[mime]);
                     element.controls = true;
+                    if (mime !== 'image') element.preload = 'metadata';
                     element.onload = _ => {
                         this.$previewBox.appendChild(element);
                         resolve(true);
@@ -952,7 +935,8 @@ class ReceiveFileDialog extends ReceiveDialog {
                     element.onerror = _ => {
                         reject(`${mime} preview could not be loaded from type ${file.type}`);
                     };
-                    element.src = URL.createObjectURL(file);
+                    this._previewUrl = URL.createObjectURL(file);
+                    element.src = this._previewUrl;
                 }
             } catch (e) {
                 reject(`preview could not be loaded from type ${file.type}`);
@@ -963,107 +947,104 @@ class ReceiveFileDialog extends ReceiveDialog {
     async _displayFiles(peerId, displayName, connectionHash, files, imagesOnly, totalSize, badgeClassName) {
         this._parseFileData(displayName, connectionHash, files, imagesOnly, totalSize, badgeClassName);
 
-        let descriptor, url, filenameDownload;
-        if (files.length === 1) {
-            descriptor = imagesOnly
-                ? Localization.getTranslation("dialogs.title-image")
-                : Localization.getTranslation("dialogs.title-file");
-        }
-        else {
-            descriptor = imagesOnly
-                ? Localization.getTranslation("dialogs.title-image-plural")
-                : Localization.getTranslation("dialogs.title-file-plural");
-        }
-        this.$receiveTitle.innerText = Localization.getTranslation("dialogs.receive-title", null, {descriptor: descriptor});
+        const descriptor = Localization.getTranslation(files.length === 1
+            ? imagesOnly ? "dialogs.title-image" : "dialogs.title-file"
+            : imagesOnly ? "dialogs.title-image-plural" : "dialogs.title-file-plural");
+        this.$receiveTitle.innerText = Localization.getTranslation("dialogs.receive-title", null, {descriptor});
 
-        const canShare = (window.iOS || window.android) && !!navigator.share && navigator.canShare({files});
+        const canShare = (window.iOS || window.android) && !!navigator.share && !!navigator.canShare?.({files});
+        const mediaOnly = files.every(file => /^(image|video)\//.test(file.type));
+        this.$shareBtn.hidden = !canShare;
+        this.$shareBtn.classList.toggle('btn-primary', canShare);
+        this.$downloadBtn.classList.toggle('btn-primary', !canShare);
         if (canShare) {
-            this.$shareBtn.removeAttribute('hidden');
-            this.$shareBtn.onclick = _ => {
-                navigator.share({files: files})
-                    .catch(err => {
-                        console.error(err);
-                    });
-            }
+            this.$shareBtn.textContent = mediaOnly ? 'Save to Photos' : 'Save / Share Files';
+            this.$shareBtn.onclick = () => navigator.share({files}).catch(error => {
+                if (error.name !== 'AbortError') Events.fire('notify-user', error.message);
+            });
         }
 
-        let downloadZipped = false;
-        if (files.length > 1) {
-            downloadZipped = true;
-            try {
-                let bytesCompleted = 0;
-                zipper.createNewZipWriter();
-                for (let i=0; i<files.length; i++) {
-                    await zipper.addFile(files[i], {
-                        onprogress: (progress) => {
-                            Events.fire('set-progress', {
-                                peerId: peerId,
-                                progress: (bytesCompleted + progress) / totalSize,
-                                status: 'process'
-                            })
+        const multi = files.length > 1;
+        const lazyZip = multi && (canShare || (window.isMobile && totalSize > 150 * 1024 * 1024));
+        const downloadLabel = multi ? 'Download as ZIP' : Localization.getTranslation("dialogs.download");
+        this.$downloadBtn.textContent = downloadLabel;
+        this.$downloadBtn.disabled = false;
+        let archive;
+        let downloadArchive = multi;
+
+        const makeArchive = async () => {
+            const writer = new zip.ZipWriter(new zip.BlobWriter('application/zip'), {bufferedWrite: true, level: 0});
+            const names = new Set();
+            let bytes = 0;
+            for (const file of files) {
+                let name = file.name;
+                let copy = 2;
+                while (names.has(name)) name = `${copy++}-${file.name}`;
+                names.add(name);
+                await writer.add(name, new zip.BlobReader(file), {
+                    onprogress: progress => {
+                        const percent = Math.floor(100 * (bytes + progress) / (totalSize || 1));
+                        this.$downloadBtn.textContent = `Preparing ZIP… ${percent}%`;
+                        if (!lazyZip) {
+                            Events.fire('set-progress', {peerId, progress: percent / 100, status: 'process'});
                         }
-                    });
-                    bytesCompleted += files[i].size;
-                }
-                url = await zipper.getBlobURL();
+                    }
+                });
+                bytes += file.size;
+            }
+            return writer.close();
+        };
 
-                let now = new Date(Date.now());
-                let year = now.getFullYear().toString();
-                let month = (now.getMonth()+1).toString();
-                month = month.length < 2 ? "0" + month : month;
-                let date = now.getDate().toString();
-                date = date.length < 2 ? "0" + date : date;
-                let hours = now.getHours().toString();
-                hours = hours.length < 2 ? "0" + hours : hours;
-                let minutes = now.getMinutes().toString();
-                minutes = minutes.length < 2 ? "0" + minutes : minutes;
-                filenameDownload = `PairDrop_files_${year+month+date}_${hours+minutes}.zip`;
-            } catch (e) {
-                console.error(e);
-                downloadZipped = false;
+        if (multi && !lazyZip) {
+            try {
+                archive = await makeArchive();
+            } catch (error) {
+                console.error(error);
+                downloadArchive = false;
+                this.$downloadBtn.textContent = Localization.getTranslation("dialogs.download");
             }
         }
 
-        this.$downloadBtn.removeAttribute('disabled');
-        this.$downloadBtn.innerText = Localization.getTranslation("dialogs.download");
-        this.$downloadBtn.onclick = _ => {
-            if (downloadZipped) {
-                let tmpZipBtn = document.createElement("a");
-                tmpZipBtn.download = filenameDownload;
-                tmpZipBtn.href = url;
-                tmpZipBtn.click();
+        const download = async () => {
+            this.$downloadBtn.disabled = true;
+            try {
+                if (downloadArchive) {
+                    if (!archive) {
+                        this._zipJob = makeArchive();
+                        archive = await this._zipJob;
+                    }
+                    if (!this.isShown()) return;
+                    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+                    this._downloadFilesIndividually([new File([archive], `PairDrop_files_${stamp}.zip`)]);
+                } else {
+                    this._downloadFilesIndividually(files);
+                }
+                Events.fire('notify-user', Localization.getTranslation("notifications.download-successful", null, {descriptor}));
+            } catch (error) {
+                Events.fire('notify-user', error.message);
+            } finally {
+                this._zipJob = null;
+                this.$downloadBtn.disabled = false;
+                this.$downloadBtn.textContent = downloadArchive
+                    ? downloadLabel : Localization.getTranslation("dialogs.download-again");
             }
-            else {
-                this._downloadFilesIndividually(files);
-            }
-
-            if (!canShare) {
-                this.$downloadBtn.innerText = Localization.getTranslation("dialogs.download-again");
-            }
-            Events.fire('notify-user', Localization.getTranslation("notifications.download-successful", null, {descriptor: descriptor}));
-
-            // Prevent clicking the button multiple times
-            this.$downloadBtn.style.pointerEvents = "none";
-            setTimeout(() => this.$downloadBtn.style.pointerEvents = "unset", 2000);
         };
+        this.$downloadBtn.onclick = download;
+        if (archive) this.$downloadBtn.textContent = downloadLabel;
 
         document.title = files.length === 1
             ? `${ Localization.getTranslation("document-titles.file-received") } - PairDrop`
             : `${ Localization.getTranslation("document-titles.file-received-plural", null, {count: files.length}) } - PairDrop`;
         changeFavicon("images/favicon-96x96-notification.png");
 
-        Events.fire('set-progress', {peerId: peerId, progress: 1, status: 'process'})
+        Events.fire('set-progress', {peerId: peerId, progress: 1, status: 'process'});
         this.show();
 
-        setTimeout(() => {
-            // wait for the dialog to be shown
-            if (canShare) {
-                this.$shareBtn.click();
-            }
-            else {
-                this.$downloadBtn.click();
-            }
-        }, 500);
+        if (!canShare && !lazyZip) {
+            setTimeout(() => {
+                if (this.isShown() && this.$downloadBtn.onclick === download) this.$downloadBtn.click();
+            }, 500);
+        }
 
         this.createPreviewElement(files[0])
             .then(canPreview => {
@@ -1081,14 +1062,19 @@ class ReceiveFileDialog extends ReceiveDialog {
         let tmpBtn = document.createElement("a");
         for (let i=0; i<files.length; i++) {
             tmpBtn.download = files[i].name;
-            tmpBtn.href = URL.createObjectURL(files[i]);
+            const url = URL.createObjectURL(files[i]);
+            tmpBtn.href = url;
             tmpBtn.click();
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
         }
     }
 
     hide() {
         super.hide();
         setTimeout(async () => {
+            await this._zipJob?.catch(() => {});
+            this.$shareBtn.onclick = null;
+            this.$downloadBtn.onclick = null;
             this.$shareBtn.setAttribute('hidden', true);
             this.$downloadBtn.setAttribute('disabled', true);
             this.$previewBox.innerHTML = '';
@@ -1169,7 +1155,6 @@ class ReceiveRequestDialog extends ReceiveDialog {
         })
         if (accepted) {
             Events.fire('set-progress', {peerId: this.correspondingPeerId, progress: 0, status: 'wait'});
-            NoSleepUI.enable();
         }
         this.hide();
     }
@@ -1804,6 +1789,7 @@ class PublicRoomDialog extends Dialog {
     }
 
     _onWsConnected() {
+        if (document.body.classList.contains('drop-mode')) return;
         let roomId = sessionStorage.getItem('public_room_id');
 
         if (!roomId) return;
@@ -1826,7 +1812,7 @@ class PublicRoomDialog extends Dialog {
 
     _joinPublicRoom(roomId, createIfInvalid = false) {
         roomId = roomId.toLowerCase();
-        if (/^[a-z]{5}$/g.test(roomId)) {
+        if (/^[a-z]{4,32}$/.test(roomId)) {
             this.roomIdJoin = roomId;
 
             this.inputKeyContainer.focusLastChar();
@@ -1839,20 +1825,20 @@ class PublicRoomDialog extends Dialog {
     }
 
     _onPeers(message) {
-        message.peers.forEach(messagePeer => {
-            this._evaluateJoinedPeer(messagePeer.id, message.roomId);
-        });
+        if (message.roomType === 'public-id' && message.roomId === this.roomIdJoin) {
+            this._evaluateJoinedPeer(message.roomId);
+        }
     }
 
     _onPeerJoined(message) {
-        this._evaluateJoinedPeer(message.peer.id, message.roomId);
+        if (message.roomType === 'public-id') this._evaluateJoinedPeer(message.roomId);
     }
 
-    _evaluateJoinedPeer(peerId, roomId) {
+    _evaluateJoinedPeer(roomId) {
         const isInitiatedRoomId = roomId === this.roomId;
         const isJoinedRoomId = roomId === this.roomIdJoin;
 
-        if (!peerId || !roomId || !(isInitiatedRoomId || isJoinedRoomId)) return;
+        if (!roomId || !(isInitiatedRoomId || isJoinedRoomId)) return;
 
         this.hide();
 
@@ -2722,21 +2708,61 @@ class WebFileHandlersUI {
 }
 
 class NoSleepUI {
+    static _active = new Set();
+
     constructor() {
-        NoSleepUI._nosleep = new NoSleep();
+        if (!navigator.wakeLock) NoSleepUI._noSleep = new NoSleep();
+
+        Events.on('files-selected', e => NoSleepUI.acquire(`outgoing:${e.detail.to}`));
+        Events.on('file-transfer-accepted', e => NoSleepUI.acquire(`${e.detail.direction}:${e.detail.peerId}`));
+        Events.on('files-received', e => NoSleepUI.release(`incoming:${e.detail.peerId}`));
+        Events.on('file-transfer-complete', e => NoSleepUI.release(`outgoing:${e.detail.peerId}`));
+        Events.on('file-transfer-canceled', e => NoSleepUI.release(`${e.detail.direction}:${e.detail.peerId}`));
+        Events.on('peer-disconnected', e => {
+            NoSleepUI.release(`incoming:${e.detail}`);
+            NoSleepUI.release(`outgoing:${e.detail}`);
+        });
+        document.addEventListener('visibilitychange', () => NoSleepUI._request());
     }
 
-    static enable() {
-        if (!this._interval) {
-            NoSleepUI._nosleep.enable();
-            NoSleepUI._interval = setInterval(() => NoSleepUI.disable(), 10000);
-        }
+    static acquire(key) {
+        const wasActive = this._active.size > 0;
+        this._active.add(key);
+        $('wake-lock-status').hidden = false;
+        if (!wasActive) this._request();
     }
 
-    static disable() {
-        if ($$('x-peer[status]') === null) {
-            clearInterval(NoSleepUI._interval);
-            NoSleepUI._nosleep.disable();
+    static release(key) {
+        if (!this._active.delete(key) || this._active.size) return;
+        $('wake-lock-status').hidden = true;
+        const lock = this._lock;
+        this._lock = null;
+        lock?.release().catch(console.error);
+        this._noSleep?.disable();
+    }
+
+    static async _request() {
+        if (!this._active.size || document.hidden || this._lock || this._requesting) return;
+        this._requesting = true;
+        try {
+            if (navigator.wakeLock) {
+                const lock = await navigator.wakeLock.request('screen');
+                if (!this._active.size || document.hidden) {
+                    await lock.release();
+                    return;
+                }
+                this._lock = lock;
+                lock.addEventListener('release', () => {
+                    if (this._lock === lock) this._lock = null;
+                });
+            } else if (!this._noSleep.isEnabled) {
+                await this._noSleep.enable();
+                if (!this._active.size) this._noSleep.disable();
+            }
+        } catch (error) {
+            console.debug('Could not keep the screen awake:', error.message);
+        } finally {
+            this._requesting = false;
         }
     }
 }

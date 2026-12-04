@@ -5,6 +5,16 @@ class PairDrop {
         this.$headerEditPairedDevicesBtn = $('edit-paired-devices');
         this.$footerPairedDevicesBadge = $$('.discovery-wrapper .badge-room-secret');
         this.$headerInstallBtn = $('install');
+        this.urlParams = new URLSearchParams(window.location.search);
+        if (this.urlParams.get('mode') === 'drop' && this.urlParams.has('room_id')) {
+            document.body.classList.add('drop-mode');
+            const token = this.urlParams.get('token');
+            if (token) sessionStorage.setItem('drop_upload_token', token);
+            else sessionStorage.removeItem('drop_upload_token');
+            window.history.replaceState({}, '', window.location.pathname);
+        } else if (window.location.pathname === '/inbox') {
+            document.body.classList.add('inbox-mode');
+        }
 
         this.deferredStyles = [
             "styles/styles-deferred.css"
@@ -14,6 +24,7 @@ class PairDrop {
             "scripts/util.js",
             "scripts/network.js",
             "scripts/ui.js",
+            "scripts/inbox.js",
             "scripts/libs/heic2any.min.js",
             "scripts/libs/no-sleep.min.js",
             "scripts/libs/qr-code.min.js",
@@ -63,10 +74,6 @@ class PairDrop {
         console.log("Hydrate UI...");
         await this.hydrate();
         console.log("UI hydrated.");
-
-        // Evaluate url params as soon as ws is connected
-        console.log("Evaluate URL params as soon as websocket connection is established.");
-        Events.on('ws-connected', _ => this.evaluateUrlParams(), {once: true});
     }
 
     registerServiceWorker() {
@@ -183,6 +190,19 @@ class PairDrop {
         this.webShareTargetUI = new WebShareTargetUI();
         this.webFileHandlersUI = new WebFileHandlersUI();
         this.noSleepUI = new NoSleepUI();
+        if (document.body.classList.contains('inbox-mode')) {
+            this.inboxUI = new InboxOwnerUI();
+            return;
+        }
+        if (document.body.classList.contains('drop-mode')) {
+            this.evaluateUrlParams();
+        } else {
+            Events.on('ws-connected', () => this.evaluateUrlParams(), {once: true});
+        }
+        Events.on('config', e => {
+            $('inbox-link').hidden = !e.detail.inboxEnabled;
+            this.headerUI.evaluateOverflowing();
+        });
         this.broadCast = new BrowserTabsConnector();
         this.server = new ServerConnection();
         this.peers = new PeersManager(this.server);
@@ -190,7 +210,11 @@ class PairDrop {
 
     async evaluateUrlParams() {
         // get url params
-        const urlParams = new URLSearchParams(window.location.search);
+        const urlParams = this.urlParams;
+        if (document.body.classList.contains('drop-mode')) {
+            this.dropModeUI = new DropModeUI(urlParams.get('room_id').toLowerCase(), urlParams.get('target'));
+            return;
+        }
         const hash = window.location.hash.substring(1);
 
         // evaluate url params
